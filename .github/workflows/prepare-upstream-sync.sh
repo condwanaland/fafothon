@@ -8,6 +8,7 @@ UPSTREAM_REF=${FAFOTHON_UPSTREAM_REF:-refs/remotes/fafothon-upstream/main}
 FORK_REF=${FAFOTHON_FORK_REF:-refs/remotes/origin/main}
 WORK_BRANCH=${FAFOTHON_WORK_BRANCH:-sync-upstream-result}
 OUTPUT_FILE=${FAFOTHON_OUTPUT:-${GITHUB_OUTPUT:-}}
+GENERATED_FILES=(Parser/parser.c Parser/parser_invalid.c Lib/keyword.py)
 
 summary() {
     if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
@@ -27,6 +28,18 @@ output() {
     if [[ -n $OUTPUT_FILE ]]; then
         printf '%s=%s\n' "$1" "$2" >> "$OUTPUT_FILE"
     fi
+}
+
+is_generated_file() {
+    local candidate=$1
+    local generated_file
+
+    for generated_file in "${GENERATED_FILES[@]}"; do
+        if [[ $candidate == "$generated_file" ]]; then
+            return 0
+        fi
+    done
+    return 1
 }
 
 resolve_readme_replacement_conflict() {
@@ -51,7 +64,50 @@ resolve_readme_replacement_conflict() {
 
     printf 'Resolving the expected README replacement conflict.\n'
     git rm --quiet -- README.rst
-    GIT_EDITOR=: git rebase --continue
+}
+
+resolve_generated_file_conflicts() {
+    local -a unmerged_paths
+    local line
+
+    git rev-parse --verify --quiet REBASE_HEAD >/dev/null || return 1
+    while IFS= read -r line; do
+        unmerged_paths+=("$line")
+    done < <(git diff --name-only --diff-filter=U)
+    [[ ${#unmerged_paths[@]} -gt 0 ]] || return 1
+
+    for line in "${unmerged_paths[@]}"; do
+        is_generated_file "$line" || return 1
+    done
+
+    # The workflow regenerates and validates these files after the rebase.
+    printf 'Keeping upstream versions of generated files during rebase:\n'
+    printf '  %s\n' "${unmerged_paths[@]}"
+    git checkout --ours -- "${unmerged_paths[@]}"
+    git add -- "${unmerged_paths[@]}"
+}
+
+continue_after_expected_conflicts() {
+    while git rev-parse --verify --quiet REBASE_HEAD >/dev/null; do
+        if resolve_generated_file_conflicts; then
+            :
+        elif resolve_readme_replacement_conflict; then
+            :
+        else
+            return 1
+        fi
+
+        # Preserve the patch-stack shape when a commit only regenerated files.
+        if git diff --cached --quiet; then
+            git -c commit.gpgsign=false commit --allow-empty -C REBASE_HEAD
+        fi
+
+        if GIT_EDITOR=: git rebase --continue; then
+            return 0
+        fi
+    done
+
+    return 1
 }
 
 repo_root=$(git rev-parse --show-toplevel 2>/dev/null) ||
@@ -110,8 +166,8 @@ if ! GIT_SEQUENCE_EDITOR=: git rebase \
     --onto "$upstream_sha" \
     "$base_sha"
 then
-    if resolve_readme_replacement_conflict; then
-        printf 'Rebase continued after replacing the upstream README.\n'
+    if continue_after_expected_conflicts; then
+        printf 'Rebase continued after resolving expected conflicts.\n'
     else
         {
             printf '\nRebase status:\n'
