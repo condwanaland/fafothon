@@ -8,7 +8,12 @@ UPSTREAM_REF=${FAFOTHON_UPSTREAM_REF:-refs/remotes/fafothon-upstream/main}
 FORK_REF=${FAFOTHON_FORK_REF:-refs/remotes/origin/main}
 WORK_BRANCH=${FAFOTHON_WORK_BRANCH:-sync-upstream-result}
 OUTPUT_FILE=${FAFOTHON_OUTPUT:-${GITHUB_OUTPUT:-}}
-GENERATED_FILES=(Parser/parser.c Parser/parser_invalid.c Lib/keyword.py)
+GENERATED_FILES=(
+    .github/workflows/actions.lock
+    Lib/keyword.py
+    Parser/parser.c
+    Parser/parser_invalid.c
+)
 
 summary() {
     if [[ -n ${GITHUB_STEP_SUMMARY:-} ]]; then
@@ -97,7 +102,7 @@ continue_after_expected_conflicts() {
             return 1
         fi
 
-        # Preserve the patch-stack shape when a commit only regenerated files.
+        # Preserve the patch-stack shape when a commit only updated generated files.
         if git diff --cached --quiet; then
             git -c commit.gpgsign=false commit --allow-empty -C REBASE_HEAD
         fi
